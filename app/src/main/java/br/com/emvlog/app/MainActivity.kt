@@ -87,6 +87,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = voltar()
         })
+        Atualizador.verificar(this)   // v192 · versão nova do app? avisa ao abrir
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -103,6 +104,7 @@ class MainActivity : AppCompatActivity() {
         s.allowFileAccess = false
         s.allowContentAccess = true
         s.userAgentString = s.userAgentString + " EMVApp/" + BuildConfig.VERSION_NAME
+        getSharedPreferences("emv_app", MODE_PRIVATE).edit().putString("ua", s.userAgentString).apply()   // o GPS em segundo plano usa o mesmo
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.setBackgroundColor(Color.BLACK)

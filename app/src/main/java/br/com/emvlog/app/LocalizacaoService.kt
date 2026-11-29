@@ -66,7 +66,10 @@ class LocalizacaoService : Service(), LocationListener {
     @Volatile private var ultEnvio = 0L
     @Volatile private var enviando = false
     private var inicio = 0L
-    private val ua: String by lazy { try { WebSettings.getDefaultUserAgent(this) } catch (_: Exception) { "EMV-Android" } }
+    private val ua: String by lazy {
+        getSharedPreferences("emv_app", MODE_PRIVATE).getString("ua", null)
+            ?: try { WebSettings.getDefaultUserAgent(this) } catch (_: Exception) { "EMV-Android" }
+    }
 
     private val reenvio = object : Runnable {
         override fun run() {
