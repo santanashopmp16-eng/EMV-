@@ -1,0 +1,257 @@
+package br.com.emvlog.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Message
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * App EMV: o sistema de sempre (emvlog.rf.gd) dentro de um WebView, com tudo funcionando igual,
+ * MAIS o leitor nativo CameraX + ML Kit para a câmera (a página pede pela ponte; a câmera aparece atrás da página).
+ */
+class MainActivity : AppCompatActivity() {
+    private lateinit var web: WebView
+    private lateinit var preview: PreviewView
+    private lateinit var scanner: ScannerEngine
+    private lateinit var arquivos: Arquivos
+    private var ponte: Ponte? = null
+    private var pendenteCamera: (() -> Unit)? = null
+    private var pedidoWeb: PermissionRequest? = null
+    private val host: String = Uri.parse(BuildConfig.SITE_URL).host ?: ""
+    private var pendenteGps: (() -> Unit)? = null
+
+    // v175 · localização do motorista: pede a permissão (e a de notificação no Android 13+) e liga o serviço
+    private val permGps = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        val ok = r[Manifest.permission.ACCESS_FINE_LOCATION] == true || r[Manifest.permission.ACCESS_COARSE_LOCATION] == true || temGps()
+        val acao = pendenteGps; pendenteGps = null
+        if (ok) acao?.invoke()
+        else {
+            ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "sem_permissao"))
+            Toast.makeText(this, "Sem permissão de localização. Libere em Configurações › Apps › EMV › Permissões › Localização.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val permCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val acao = pendenteCamera; pendenteCamera = null
+        pedidoWeb?.let { r -> if (ok) r.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else r.deny(); pedidoWeb = null }
+        if (ok) acao?.invoke()
+        else if (acao != null) {
+            ponte?.enviar(JSONObject().put("evento", "estado").put("estado", "sem_permissao"))
+            Toast.makeText(this, "Sem permissão da câmera. Libere em Configurações › Apps › EMV › Permissões.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onCreate(estado: Bundle?) {
+        super.onCreate(estado)
+        setContentView(R.layout.activity_main)
+        preview = findViewById(R.id.preview)
+        web = findViewById(R.id.web)
+        arquivos = Arquivos(this)
+        scanner = ScannerEngine(this, this, preview) { ev -> ponte?.enviar(ev) }
+        configurarWeb()
+        val link = intent?.data?.takeIf { interno(it) }
+        if (link != null) web.loadUrl(link.toString())
+        else if (estado != null) web.restoreState(estado) else web.loadUrl(BuildConfig.SITE_URL)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = voltar()
+        })
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configurarWeb() {
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        val s = web.settings
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.databaseEnabled = true
+        s.mediaPlaybackRequiresUserGesture = false          // rádio
+        s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        s.setSupportMultipleWindows(true)
+        s.javaScriptCanOpenWindowsAutomatically = true
+        s.allowFileAccess = false
+        s.allowContentAccess = true
+        s.userAgentString = s.userAgentString + " EMVApp/" + BuildConfig.VERSION_NAME
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.setBackgroundColor(Color.BLACK)
+
+        ponte = Ponte(web) { j -> mensagem(j) }.also { if (!it.instalar()) ponte = null }
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                if (interno(req.url)) return false
+                externo(req.url)          // WhatsApp, telefone, mapas, outros sites: no app certo
+                return true
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                ponte?.esquecer()
+                if (::scanner.isInitialized) { scanner.parar(); transparente(false) }
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) { CookieManager.getInstance().flush() }
+
+            override fun onReceivedError(view: WebView, req: WebResourceRequest, erro: WebResourceError) {
+                if (req.isForMainFrame) semInternet()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                recreate(); return true
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(r: PermissionRequest) {
+                // câmera do leitor web (reserva): só para o site da EMV
+                if (r.origin.host != host || !r.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) { r.deny(); return }
+                if (temCamera()) r.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                else { pedidoWeb = r; permCamera.launch(Manifest.permission.CAMERA) }
+            }
+
+            override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean =
+                arquivos.escolher(cb, p)
+
+            // window.open / target=_blank: link do sistema abre aqui mesmo; WhatsApp e outros sites, no app certo
+            override fun onCreateWindow(view: WebView, dialogo: Boolean, gesto: Boolean, msg: Message): Boolean {
+                val temp = WebView(this@MainActivity)
+                temp.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                        abrir(req.url); v.destroy(); return true
+                    }
+                    override fun onPageStarted(v: WebView, url: String?, favicon: Bitmap?) {
+                        if (url != null && url != "about:blank") { abrir(Uri.parse(url)); v.stopLoading(); v.destroy() }
+                    }
+                }
+                (msg.obj as WebView.WebViewTransport).webView = temp
+                msg.sendToTarget()
+                return true
+            }
+        }
+
+        web.setDownloadListener { url, ua, disp, mime, _ -> arquivos.baixar(url, ua, disp, mime) }
+    }
+
+    /** Abriu um link da EMV (ex.: o do motorista no WhatsApp) com o app já aberto. */
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        i.data?.takeIf { interno(it) }?.let { web.loadUrl(it.toString()) }
+    }
+
+    private fun temGps() = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun gpsIniciar(t: String, k: String) {
+        val tt = LocalizacaoService.limpo(t); val kk = LocalizacaoService.limpo(k)
+        if (tt.length < 10 || kk.isEmpty()) return
+        val liga = {
+            LocalizacaoService.iniciar(this, tt, kk)
+            ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "ligado"))
+        }
+        val pedir = mutableListOf<String>()
+        if (!temGps()) { pedir += Manifest.permission.ACCESS_FINE_LOCATION; pedir += Manifest.permission.ACCESS_COARSE_LOCATION }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) pedir += Manifest.permission.POST_NOTIFICATIONS
+        if (pedir.isEmpty()) liga() else { pendenteGps = liga; permGps.launch(pedir.toTypedArray()) }
+    }
+
+    private fun interno(u: Uri): Boolean = (u.scheme == "https" || u.scheme == "http") && u.host == host
+
+    private fun abrir(u: Uri) {
+        if (interno(u)) { web.loadUrl(u.toString()); return }
+        externo(u)
+    }
+
+    private fun externo(u: Uri) {
+        try {
+            val i = if (u.scheme == "intent") Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, u)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Nenhum app para abrir este link.", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {}
+    }
+
+    /** Mensagens da página (leitor.js / app-nativo.js). */
+    private fun mensagem(j: JSONObject) {
+        when (j.optString("acao")) {
+            "ola" -> ponte?.enviar(JSONObject().put("evento", "ola").put("versao", BuildConfig.VERSION_NAME)
+                .put("motor", "CameraX + ML Kit").put("camera", temCamera()))
+            "iniciar" -> {
+                val op = j.optJSONObject("op") ?: JSONObject()
+                val liga = { transparente(true); scanner.iniciar(op) }
+                if (temCamera()) liga() else { pendenteCamera = liga; permCamera.launch(Manifest.permission.CAMERA) }
+            }
+            "opcoes" -> scanner.opcoes(j.optJSONObject("op") ?: JSONObject())
+            "mira" -> j.optJSONObject("mira")?.let { scanner.regiao(it) }
+            "pausar" -> scanner.pausar(j.optBoolean("on", true))
+            "parar" -> { scanner.parar(); transparente(false) }
+            "lanterna" -> { val on = j.optBoolean("on"); val ok = scanner.lanterna(on); ponte?.enviar(JSONObject().put("evento", "lanterna").put("on", on && ok).put("ok", ok)) }
+            "zoom" -> scanner.zoom(j.optDouble("r", 1.0).toFloat())
+            "focar" -> scanner.focar(j.optDouble("x", -1.0), j.optDouble("y", -1.0), j.optDouble("vw", 0.0))
+            "stats" -> ponte?.enviar(scanner.estatisticas())
+            "arquivo" -> arquivos.salvarDataUrl(j.optString("dados"), j.optString("nome", "arquivo"))
+            "gps_iniciar" -> gpsIniciar(j.optString("t"), j.optString("k"))
+            "gps_parar" -> { LocalizacaoService.parar(this); ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "parado")) }
+            "gps_estado" -> ponte?.enviar(JSONObject().put("evento", "gps").put("estado", if (LocalizacaoService.ativo) "ligado" else "parado"))
+            "externo" -> j.optString("url").takeIf { it.isNotBlank() }?.let { externo(Uri.parse(it)) }
+        }
+    }
+
+    /** Com o leitor aberto, a página fica transparente e a câmera nativa aparece por trás dela. */
+    private fun transparente(on: Boolean) {
+        web.setBackgroundColor(if (on) Color.TRANSPARENT else Color.BLACK)
+        if (!on) preview.visibility = if (preview.visibility == View.VISIBLE) View.INVISIBLE else preview.visibility
+    }
+
+    private fun temCamera() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun voltar() {
+        // 1º fecha o que estiver aberto na página (câmera, janelas); depois volta a página; por fim minimiza
+        web.evaluateJavascript("(function(){var d=document.querySelectorAll('dialog[open]');if(d.length){var x=d[d.length-1];var e=new Event('cancel',{cancelable:true});x.dispatchEvent(e);if(!e.defaultPrevented&&x.open)x.close();return 1}return 0})()") { r ->
+            if (r == "1") return@evaluateJavascript
+            if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+        }
+    }
+
+    private fun semInternet() {
+        val html = """<!doctype html><html lang="pt-BR"><head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>body{margin:0;background:#0A0A0B;color:#F5F5F7;font:16px system-ui,sans-serif;display:grid;place-items:center;height:100vh;text-align:center}
+            button{margin-top:18px;padding:14px 26px;border-radius:999px;border:0;font:600 16px system-ui;background:#F5F5F7;color:#111}</style></head>
+            <body><div><h2>Sem conexão</h2><p>Não consegui abrir a EMV. Confira a internet e tente de novo.</p>
+            <button onclick="location.href='${BuildConfig.SITE_URL}'">Tentar de novo</button></div></body></html>"""
+        web.loadDataWithBaseURL(BuildConfig.SITE_URL, html, "text/html", "utf-8", BuildConfig.SITE_URL)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); web.saveState(out) }
+
+    override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
+
+    override fun onDestroy() {
+        scanner.destruir()
+        web.destroy()
+        super.onDestroy()
+    }
+}
