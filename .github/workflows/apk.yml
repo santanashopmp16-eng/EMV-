@@ -21,24 +21,46 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
 
       - name: Testes da lógica do leitor (validação, confirmação, deduplicação)
         run: gradle --no-daemon testReleaseUnitTest
 
-      - name: Compilar o APK
+      # Chave PARTICULAR (para a Play Store): cadastre os secrets EMV_KEYSTORE_B64 e EMV_KEYSTORE_SENHA no GitHub.
+      # Sem eles, usa a chave de validação (teste interno).
+      - name: Chave de assinatura
+        env:
+          KS_B64: ${{ secrets.EMV_KEYSTORE_B64 }}
+          KS_SENHA: ${{ secrets.EMV_KEYSTORE_SENHA }}
+          KS_ALIAS: ${{ secrets.EMV_CHAVE_ALIAS }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/emv.jks"
+            echo "EMV_KEYSTORE=$RUNNER_TEMP/emv.jks" >> "$GITHUB_ENV"
+            echo "EMV_KEYSTORE_SENHA=$KS_SENHA" >> "$GITHUB_ENV"
+            echo "EMV_CHAVE_ALIAS=${KS_ALIAS:-emv}" >> "$GITHUB_ENV"
+            echo "Assinando com a chave particular."
+          else
+            echo "Sem chave particular: assinando com a chave de validação."
+          fi
+
+      - name: Compilar o APK e o pacote da Play Store (AAB)
         env:
           EMV_VERSAO_CODIGO: ${{ github.run_number }}
           EMV_VERSAO_NOME: 1.0.${{ github.run_number }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon assembleRelease bundleRelease
 
-      - name: Preparar arquivo
-        run: cp app/build/outputs/apk/release/app-release.apk EMV.apk
+      - name: Preparar arquivos
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk EMV.apk
+          cp app/build/outputs/bundle/release/app-release.aab EMV.aab
 
       - uses: actions/upload-artifact@v4
         with:
           name: EMV-apk
-          path: EMV.apk
+          path: |
+            EMV.apk
+            EMV.aab
 
       - name: Publicar para baixar no celular
         uses: softprops/action-gh-release@v2
@@ -48,5 +70,7 @@ jobs:
           body: |
             App Android da EMV com leitor nativo (CameraX + Google ML Kit).
             Instale o EMV.apk no celular (permitir "instalar apps desconhecidos" para o navegador/arquivos).
-          files: EMV.apk
+          files: |
+            EMV.apk
+            EMV.aab
           make_latest: true

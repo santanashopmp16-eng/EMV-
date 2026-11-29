@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "br.com.emvlog.app"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "br.com.emvlog.app"
         minSdk = 24
-        targetSdk = 34
+        targetSdk = 36   // Play Store: apps novos e atualizações precisam do Android 16 (API 36) desde 31/08/2026
         versionCode = (System.getenv("EMV_VERSAO_CODIGO") ?: "1").toInt()
         versionName = System.getenv("EMV_VERSAO_NOME") ?: "1.0"
         // Endereço do sistema aberto dentro do app (a ponte do leitor só responde a esta origem)
@@ -28,12 +28,20 @@ android {
             keyAlias = "emv"
             keyPassword = "emvvalidacao"
         }
+        // v191 · chave PARTICULAR (Play Store): vem dos "secrets" do GitHub, nunca fica no código
+        val ks = System.getenv("EMV_KEYSTORE")
+        if (!ks.isNullOrBlank() && file(ks).exists()) create("particular") {
+            storeFile = file(ks)
+            storePassword = System.getenv("EMV_KEYSTORE_SENHA")
+            keyAlias = System.getenv("EMV_CHAVE_ALIAS") ?: "emv"
+            keyPassword = System.getenv("EMV_CHAVE_SENHA") ?: System.getenv("EMV_KEYSTORE_SENHA")
+        }
     }
     buildTypes {
         getByName("debug") { signingConfig = signingConfigs.getByName("validacao") }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("validacao")
+            signingConfig = signingConfigs.findByName("particular") ?: signingConfigs.getByName("validacao")
         }
     }
     compileOptions {
@@ -50,6 +58,7 @@ android {
 
 dependencies {
     val camerax = "1.4.1"
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")

@@ -67,6 +67,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(estado: Bundle?) {
         super.onCreate(estado)
         setContentView(R.layout.activity_main)
+        // Android 15 (Play Store): o app desenha até as bordas; a página fica fora da barra de status, da barra de
+        // navegação e do teclado (o teclado empurra a página para cima, como antes)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.raiz)) { v, ins ->
+            val b = ins.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.ime() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            androidx.core.view.WindowInsetsCompat.CONSUMED
+        }
         preview = findViewById(R.id.preview)
         web = findViewById(R.id.web)
         arquivos = Arquivos(this)
@@ -74,7 +81,9 @@ class MainActivity : AppCompatActivity() {
         configurarWeb()
         val link = intent?.data?.takeIf { interno(it) }
         if (link != null) web.loadUrl(link.toString())
-        else if (estado != null) web.restoreState(estado) else web.loadUrl(BuildConfig.SITE_URL)
+        else if (estado != null) web.restoreState(estado)
+        else if (Bio.vinculado(this)) entrarComBio()   // v191 · quem usa QR: digital/rosto e já abre a área dele
+        else web.loadUrl(BuildConfig.SITE_URL)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = voltar()
         })
@@ -112,7 +121,11 @@ class MainActivity : AppCompatActivity() {
                 if (::scanner.isInitialized) { scanner.parar(); transparente(false) }
             }
 
-            override fun onPageFinished(view: WebView, url: String?) { CookieManager.getInstance().flush() }
+            override fun onPageFinished(view: WebView, url: String?) {
+                CookieManager.getInstance().flush()
+                // a entrada pela digital só fica nesta página quando o administrador desligou o acesso: esquece no celular
+                if (url != null && url.contains("/app_entrar.php")) Bio.esquecer(this@MainActivity)
+            }
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, erro: WebResourceError) {
                 if (req.isForMainFrame) semInternet()
@@ -158,6 +171,16 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(i: Intent) {
         super.onNewIntent(i)
         i.data?.takeIf { interno(it) }?.let { web.loadUrl(it.toString()) }
+    }
+
+    /** Digital/rosto do celular → manda o código guardado para a EMV (POST) e abre a área da pessoa. */
+    private fun entrarComBio() {
+        web.loadDataWithBaseURL(BuildConfig.SITE_URL, "<html><body style='background:#05080E'></body></html>", "text/html", "utf-8", null)
+        web.post { Bio.abrir(this) { r ->
+            if (r == null) { web.loadUrl(BuildConfig.SITE_URL); return@abrir }
+            val corpo = "p=" + Uri.encode(r.first) + "&t=" + Uri.encode(r.second)
+            web.postUrl(BuildConfig.SITE_URL.trimEnd('/') + "/app_entrar.php", corpo.toByteArray())
+        } }
     }
 
     private fun temGps() = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -215,6 +238,11 @@ class MainActivity : AppCompatActivity() {
             "stats" -> ponte?.enviar(scanner.estatisticas())
             "arquivo" -> arquivos.salvarDataUrl(j.optString("dados"), j.optString("nome", "arquivo"))
             "gps_iniciar" -> gpsIniciar(j.optString("t"), j.optString("k"))
+            "bio_estado" -> ponte?.enviar(JSONObject().put("evento", "bio").put("suporta", Bio.suporta(this)).put("vinculado", Bio.vinculado(this)))
+            "bio_guardar" -> Bio.guardar(this, j.optString("p"), j.optString("t"), j.optString("pessoa"), j.optString("local")) { st ->
+                ponte?.enviar(JSONObject().put("evento", "bio").put("estado", st))
+            }
+            "bio_esquecer" -> { Bio.esquecer(this); ponte?.enviar(JSONObject().put("evento", "bio").put("estado", "esquecido")) }
             "gps_parar" -> { LocalizacaoService.parar(this); ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "parado")) }
             "gps_estado" -> ponte?.enviar(JSONObject().put("evento", "gps").put("estado", if (LocalizacaoService.ativo) "ligado" else "parado"))
             "externo" -> j.optString("url").takeIf { it.isNotBlank() }?.let { externo(Uri.parse(it)) }
