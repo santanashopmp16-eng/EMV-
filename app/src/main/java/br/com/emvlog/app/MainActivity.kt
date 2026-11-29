@@ -166,9 +166,10 @@ class MainActivity : AppCompatActivity() {
     private fun gpsIniciar(t: String, k: String) {
         val tt = LocalizacaoService.limpo(t); val kk = LocalizacaoService.limpo(k)
         if (tt.length < 10 || kk.isEmpty()) return
-        val liga = {
+        val liga: () -> Unit = {
             LocalizacaoService.iniciar(this, tt, kk)
             ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "ligado"))
+            Unit
         }
         val pedir = mutableListOf<String>()
         if (!temGps()) { pedir += Manifest.permission.ACCESS_FINE_LOCATION; pedir += Manifest.permission.ACCESS_COARSE_LOCATION }
