@@ -103,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = true
         s.allowFileAccess = false
         s.allowContentAccess = true
+        s.mediaPlaybackRequiresUserGesture = false   // v196 · voz "Acesso liberado/negado" toca ao abrir pela digital
         s.userAgentString = s.userAgentString + " EMVApp/" + BuildConfig.VERSION_NAME
         getSharedPreferences("emv_app", MODE_PRIVATE).edit().putString("ua", s.userAgentString).apply()   // o GPS em segundo plano usa o mesmo
         CookieManager.getInstance().setAcceptCookie(true)
