@@ -316,6 +316,8 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); web.saveState(out) }
 
     override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
+    override fun onResume() { super.onResume(); Atualizador.aoVoltar(this) }
+    override fun onStop() { super.onStop(); Atualizador.aoSair(this) }
 
     override fun onDestroy() {
         scanner.destruir()
