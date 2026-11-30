@@ -128,6 +128,8 @@ class MainActivity : AppCompatActivity() {
                 CookieManager.getInstance().flush()
                 // a entrada pela digital só fica nesta página quando o administrador desligou o acesso: esquece no celular
                 if (url != null && url.contains("/app_entrar.php")) Bio.esquecer(this@MainActivity)
+                // v198 · tela de login com a digital ativada neste celular: pede a digital e entra sozinho
+                if (url != null && url.contains("/login.php")) loginComBio(url) else if (url != null) tentouLogin = false
             }
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, erro: WebResourceError) {
@@ -174,6 +176,37 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(i: Intent) {
         super.onNewIntent(i)
         i.data?.takeIf { interno(it) }?.let { web.loadUrl(it.toString()) }
+    }
+
+    private var tentouLogin = false
+    private fun loginComBio(url: String) {
+        if (tentouLogin || url.contains("saiu=1") || url.contains("admin") || !Bio.vinculado(this, "login")) return
+        tentouLogin = true
+        web.post { Bio.abrirJson(this, "login") { j ->
+            if (j == null) return@abrirJson
+            val js = "(function(l,s){var f=document.querySelector('.auth-card form');if(!f)return;var a=f.querySelector('[name=login]'),b=f.querySelector('[name=senha]');" +
+                "if(!a||!b)return;a.value=l;b.value=s;f.setAttribute('data-bio','1');if(f.requestSubmit)f.requestSubmit();else{var t=f.querySelector('button[type=submit]');if(t)t.click();}})(" +
+                JSONObject.quote(j.optString("login")) + "," + JSONObject.quote(j.optString("senha")) + ");"
+            web.evaluateJavascript(js, null)
+        } }
+    }
+
+    /** Depois da senha certa (no app): oferece guardar login e senha trancados pela digital deste celular. */
+    private fun loginGuardar(login: String, senha: String) {
+        val resp = { st: String -> ponte?.enviar(JSONObject().put("evento", "login").put("estado", st)); Unit }
+        if (login.isBlank() || senha.isEmpty() || !Bio.suporta(this)) { resp("sem_biometria"); return }
+        if (Bio.vinculado(this, "login") && Bio.pessoa(this, "login").equals(login, true)) { resp("ja"); return }
+        val pr = getSharedPreferences("emv_app", MODE_PRIVATE)
+        if (System.currentTimeMillis() - pr.getLong("login_bio_nao", 0) < 7L * 86400000) { resp("nao"); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Entrar com a digital?")
+            .setMessage("Da próxima vez, é só usar a digital (ou o rosto) deste celular para entrar como $login, sem digitar a senha. A senha fica guardada só neste celular, trancada pela sua biometria.")
+            .setPositiveButton("Ativar") { _, _ ->
+                Bio.guardarJson(this, "login", JSONObject().put("login", login).put("senha", senha), login, "", "Confirme para guardar o acesso de $login") { st -> resp(st) }
+            }
+            .setNegativeButton("Agora não") { _, _ -> pr.edit().putLong("login_bio_nao", System.currentTimeMillis()).apply(); resp("nao") }
+            .setOnCancelListener { resp("nao") }
+            .show()
     }
 
     /** Digital/rosto do celular → manda o código guardado para a EMV (POST) e abre a área da pessoa. */
@@ -245,6 +278,8 @@ class MainActivity : AppCompatActivity() {
             "bio_guardar" -> Bio.guardar(this, j.optString("p"), j.optString("t"), j.optString("pessoa"), j.optString("local")) { st ->
                 ponte?.enviar(JSONObject().put("evento", "bio").put("estado", st))
             }
+            "login_guardar" -> loginGuardar(j.optString("login"), j.optString("senha"))
+            "login_esquecer" -> Bio.esquecer(this, "login")
             "bio_esquecer" -> { Bio.esquecer(this); ponte?.enviar(JSONObject().put("evento", "bio").put("estado", "esquecido")) }
             "gps_parar" -> { LocalizacaoService.parar(this); ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "parado")) }
             "gps_estado" -> ponte?.enviar(JSONObject().put("evento", "gps").put("estado", if (LocalizacaoService.ativo) "ligado" else "parado"))

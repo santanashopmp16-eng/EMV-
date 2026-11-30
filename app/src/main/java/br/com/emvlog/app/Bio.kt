@@ -26,27 +26,28 @@ import javax.crypto.spec.GCMParameterSpec
  * Se a pessoa cadastrar uma digital nova no celular, a chave é invalidada e precisa ativar de novo (segurança).
  */
 object Bio {
-    private const val CHAVE = "emv_bio_qr"
-    private const val PREFS = "emv_bio"
+    // v198 · dois cofres: "qr" (quem entra pelo QR) e "login" (login + senha de quem entra pela tela de login)
+    private fun CHAVE(slot: String) = if (slot == "qr") "emv_bio_qr" else "emv_bio_$slot"
+    private fun PREFS(slot: String) = if (slot == "qr") "emv_bio" else "emv_bio_$slot"
 
     fun suporta(ctx: Context): Boolean =
         BiometricManager.from(ctx).canAuthenticate(BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
 
-    fun vinculado(ctx: Context): Boolean = prefs(ctx).getString("dados", null) != null
+    fun vinculado(ctx: Context, slot: String = "qr"): Boolean = prefs(ctx, slot).getString("dados", null) != null
 
-    fun pessoa(ctx: Context): String = prefs(ctx).getString("pessoa", "") ?: ""
+    fun pessoa(ctx: Context, slot: String = "qr"): String = prefs(ctx, slot).getString("pessoa", "") ?: ""
 
-    fun esquecer(ctx: Context) {
-        prefs(ctx).edit().clear().apply()
-        try { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(CHAVE) } catch (_: Exception) {}
+    fun esquecer(ctx: Context, slot: String = "qr") {
+        prefs(ctx, slot).edit().clear().apply()
+        try { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(CHAVE(slot)) } catch (_: Exception) {}
     }
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(ctx: Context, slot: String = "qr") = ctx.getSharedPreferences(PREFS(slot), Context.MODE_PRIVATE)
 
-    private fun novaChave(): SecretKey {
+    private fun novaChave(slot: String): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        try { ks.deleteEntry(CHAVE) } catch (_: Exception) {}
-        val b = KeyGenParameterSpec.Builder(CHAVE, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        try { ks.deleteEntry(CHAVE(slot)) } catch (_: Exception) {}
+        val b = KeyGenParameterSpec.Builder(CHAVE(slot), KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
@@ -58,9 +59,9 @@ object Bio {
         return g.generateKey()
     }
 
-    private fun chave(): SecretKey? {
+    private fun chave(slot: String): SecretKey? {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        return ks.getKey(CHAVE, null) as? SecretKey
+        return ks.getKey(CHAVE(slot), null) as? SecretKey
     }
 
     private fun prompt(act: FragmentActivity, titulo: String, sub: String, cipher: Cipher,
@@ -84,14 +85,17 @@ object Bio {
     }
 
     /** Guarda o acesso (p = código do QR, t = código deste aparelho) depois da digital/rosto. */
-    fun guardar(act: FragmentActivity, p: String, t: String, pessoa: String, local: String, fim: (String) -> Unit) {
+    fun guardar(act: FragmentActivity, p: String, t: String, pessoa: String, local: String, fim: (String) -> Unit) =
+        guardarJson(act, "qr", JSONObject().put("p", p).put("t", t), pessoa, local, "Confirme para guardar o acesso de $pessoa neste celular", fim)
+
+    fun guardarJson(act: FragmentActivity, slot: String, conteudo: JSONObject, pessoa: String, local: String, sub: String, fim: (String) -> Unit) {
         if (!suporta(act)) { fim("sem_biometria"); return }
-        val cipher = try { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, novaChave()) } }
+        val cipher = try { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, novaChave(slot)) } }
         catch (e: Exception) { fim("erro"); return }
-        prompt(act, "Ativar a entrada com digital/rosto", "Confirme para guardar o acesso de $pessoa neste celular", cipher, { c ->
+        prompt(act, "Ativar a entrada com digital/rosto", sub, cipher, { c ->
             try {
-                val dados = c.doFinal(JSONObject().put("p", p).put("t", t).toString().toByteArray())
-                prefs(act).edit()
+                val dados = c.doFinal(conteudo.toString().toByteArray())
+                prefs(act, slot).edit()
                     .putString("dados", Base64.encodeToString(dados, Base64.NO_WRAP))
                     .putString("iv", Base64.encodeToString(c.iv, Base64.NO_WRAP))
                     .putString("pessoa", pessoa).putString("local", local).apply()
@@ -101,21 +105,21 @@ object Bio {
     }
 
     /** Pede a digital/rosto e devolve (p, t) para entrar. null = cancelou/erro (abre o site normal). */
-    fun abrir(act: FragmentActivity, fim: (Pair<String, String>?) -> Unit) {
-        val pr = prefs(act)
+    fun abrir(act: FragmentActivity, fim: (Pair<String, String>?) -> Unit) =
+        abrirJson(act, "qr") { j -> fim(if (j == null) null else try { Pair(j.getString("p"), j.getString("t")) } catch (_: Exception) { null }) }
+
+    fun abrirJson(act: FragmentActivity, slot: String, fim: (JSONObject?) -> Unit) {
+        val pr = prefs(act, slot)
         val dados = pr.getString("dados", null); val iv = pr.getString("iv", null)
         if (dados == null || iv == null) { fim(null); return }
         val cipher = try {
-            val k = chave() ?: run { esquecer(act); fim(null); return }
+            val k = chave(slot) ?: run { esquecer(act, slot); fim(null); return }
             Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP))) }
-        } catch (e: KeyPermanentlyInvalidatedException) { esquecer(act); fim(null); return }   // digital nova cadastrada no celular
+        } catch (e: KeyPermanentlyInvalidatedException) { esquecer(act, slot); fim(null); return }   // digital nova cadastrada no celular
         catch (e: Exception) { fim(null); return }
         val quem = pr.getString("pessoa", "") ?: ""; val local = pr.getString("local", "") ?: ""
-        prompt(act, "Entrar na EMV", if (quem.isNotEmpty()) "$quem · $local" else "Use a digital ou o rosto", cipher, { c ->
-            try {
-                val j = JSONObject(String(c.doFinal(Base64.decode(dados, Base64.NO_WRAP))))
-                fim(Pair(j.getString("p"), j.getString("t")))
-            } catch (e: Exception) { fim(null) }
+        prompt(act, "Entrar na EMV", if (quem.isNotEmpty()) (if (local.isNotEmpty()) "$quem · $local" else quem) else "Use a digital ou o rosto", cipher, { c ->
+            try { fim(JSONObject(String(c.doFinal(Base64.decode(dados, Base64.NO_WRAP))))) } catch (e: Exception) { fim(null) }
         }, { _, _ -> fim(null) })
     }
 }
