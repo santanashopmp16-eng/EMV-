@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v211 · localização em tempo real mesmo com a tela apagada: pede para o Android não pausar o app -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- v206 · o app instala a própria versão nova sozinho (só atualizações dele mesmo, mesma assinatura) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

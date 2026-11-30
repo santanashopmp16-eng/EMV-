@@ -229,6 +229,7 @@ class MainActivity : AppCompatActivity() {
         val liga: () -> Unit = {
             LocalizacaoService.iniciar(this, tt, kk)
             ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "ligado"))
+            semEconomiaDeBateria()
             Unit
         }
         val pedir = mutableListOf<String>()
@@ -236,6 +237,20 @@ class MainActivity : AppCompatActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) pedir += Manifest.permission.POST_NOTIFICATIONS
         if (pedir.isEmpty()) liga() else { pendenteGps = liga; permGps.launch(pedir.toTypedArray()) }
+    }
+
+    /** v211 · pede UMA vez para o Android não pausar o app para economizar bateria (Samsung, Xiaomi, Motorola…):
+        assim a localização continua em tempo real com a tela apagada ou com outro app aberto. */
+    private fun semEconomiaDeBateria() {
+        if (android.os.Build.VERSION.SDK_INT < 23) return
+        try {
+            val pm = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) return
+            val pr = getSharedPreferences("emv_app", MODE_PRIVATE)
+            if (System.currentTimeMillis() - pr.getLong("pediu_bateria", 0) < 24L * 3600 * 1000) return
+            pr.edit().putLong("pediu_bateria", System.currentTimeMillis()).apply()
+            startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {}
     }
 
     private fun interno(u: Uri): Boolean = (u.scheme == "https" || u.scheme == "http") && u.host == host

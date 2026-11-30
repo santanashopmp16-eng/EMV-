@@ -43,7 +43,7 @@ class LocalizacaoService : Service(), LocationListener {
         const val EXTRA_K = "k"
         const val ACAO_PARAR = "br.com.emvlog.app.PARAR_GPS"
         private const val MAX_MS = 12L * 60 * 60 * 1000
-        private const val REENVIO_MS = 20_000L
+        private const val REENVIO_MS = 10_000L   // v211 · parado no trânsito: ainda manda sinal a cada 10 s
         @Volatile var ativo: Boolean = false
             private set
 
@@ -75,7 +75,7 @@ class LocalizacaoService : Service(), LocationListener {
         override fun run() {
             if (System.currentTimeMillis() - inicio > MAX_MS) { stopSelf(); return }
             ult?.let { if (System.currentTimeMillis() - ultEnvio > REENVIO_MS) enviar(it) }
-            main.postDelayed(this, 5_000)
+            main.postDelayed(this, 3_000)
         }
     }
 
@@ -107,7 +107,7 @@ class LocalizacaoService : Service(), LocationListener {
         } catch (_: Exception) {}
         val m = getSystemService(Context.LOCATION_SERVICE) as LocationManager; lm = m
         for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-            try { if (m.isProviderEnabled(p)) m.requestLocationUpdates(p, 5_000L, 10f, this, Looper.getMainLooper()) } catch (_: Exception) {}
+            try { if (m.isProviderEnabled(p)) m.requestLocationUpdates(p, 3_000L, 0f, this, Looper.getMainLooper()) /* v211 · posição a cada ~3 s */ } catch (_: Exception) {}
             try { m.getLastKnownLocation(p)?.let { if (ult == null || it.time > ult!!.time) ult = it } } catch (_: Exception) {}
         }
         ult?.let { enviar(it) }
@@ -120,7 +120,7 @@ class LocalizacaoService : Service(), LocationListener {
         if (a != null && l.provider == LocationManager.NETWORK_PROVIDER && a.provider == LocationManager.GPS_PROVIDER &&
             l.time - a.time < 30_000 && l.accuracy > a.accuracy) return
         ult = l
-        if (System.currentTimeMillis() - ultEnvio >= 6_000) enviar(l)
+        if (System.currentTimeMillis() - ultEnvio >= 4_000) enviar(l)   // v211 · tempo real: a cada 4 s em movimento
     }
     @Deprecated("Android antigo") override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
     override fun onProviderEnabled(provider: String) {}
