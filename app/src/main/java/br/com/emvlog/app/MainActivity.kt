@@ -88,6 +88,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() = voltar()
         })
         Atualizador.verificar(this)   // v192 · versão nova do app? avisa ao abrir
+        LinksPadrao.verificar(this)   // v202 · links da coleta abrem direto no app
     }
 
     @SuppressLint("SetJavaScriptEnabled")
