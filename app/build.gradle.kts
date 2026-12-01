@@ -59,6 +59,7 @@ android {
 dependencies {
     val camerax = "1.4.1"
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("com.google.android.gms:play-services-location:21.3.0")   // v225 · GPS "fundido" do Google: mais estável com a tela apagada
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")

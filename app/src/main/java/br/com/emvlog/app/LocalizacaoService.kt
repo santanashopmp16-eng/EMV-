@@ -23,6 +23,11 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -60,6 +65,11 @@ class LocalizacaoService : Service(), LocationListener {
     private val main = Handler(Looper.getMainLooper())
     private val rede = Executors.newSingleThreadExecutor()
     private var lm: LocationManager? = null
+    private var fused: com.google.android.gms.location.FusedLocationProviderClient? = null
+    @Volatile private var ultFix = 0L
+    private val cbFused = object : LocationCallback() {
+        override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { onLocationChanged(it) } }
+    }
     private var wake: PowerManager.WakeLock? = null
     private var t = ""; private var k = ""
     private var ult: Location? = null
@@ -75,6 +85,8 @@ class LocalizacaoService : Service(), LocationListener {
         override fun run() {
             if (System.currentTimeMillis() - inicio > MAX_MS) { stopSelf(); return }
             ult?.let { if (System.currentTimeMillis() - ultEnvio > REENVIO_MS) enviar(it) }
+            // v225 · GPS calado há 12 s: pede uma leitura nova na hora (e religa os avisos se precisar)
+            if (System.currentTimeMillis() - ultFix > 12_000) pedirAgora()
             main.postDelayed(this, 3_000)
         }
     }
@@ -105,22 +117,37 @@ class LocalizacaoService : Service(), LocationListener {
         try {
             wake = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EMV:localizacao").apply { setReferenceCounted(false); acquire(MAX_MS) }
         } catch (_: Exception) {}
+        // v225 · 1º: GPS "fundido" do Google (satélites + Wi-Fi + antenas), posição a cada 2 s, o mais estável com a tela apagada
+        try {
+            val f = LocationServices.getFusedLocationProviderClient(this); fused = f
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_000L).setMinUpdateIntervalMillis(1_000L).setMinUpdateDistanceMeters(0f).setWaitForAccurateLocation(false).build()
+            f.requestLocationUpdates(req, cbFused, Looper.getMainLooper())
+            f.lastLocation.addOnSuccessListener { it?.let { l -> if (ult == null || l.time > ult!!.time) { ult = l; enviar(l) } } }
+        } catch (_: Exception) { fused = null }
+        // 2º (reserva): o GPS direto do aparelho, caso o celular não tenha os serviços do Google
         val m = getSystemService(Context.LOCATION_SERVICE) as LocationManager; lm = m
         for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-            try { if (m.isProviderEnabled(p)) m.requestLocationUpdates(p, 3_000L, 0f, this, Looper.getMainLooper()) /* v211 · posição a cada ~3 s */ } catch (_: Exception) {}
+            try { if (m.isProviderEnabled(p)) m.requestLocationUpdates(p, 2_000L, 0f, this, Looper.getMainLooper()) } catch (_: Exception) {}
             try { m.getLastKnownLocation(p)?.let { if (ult == null || it.time > ult!!.time) ult = it } } catch (_: Exception) {}
         }
         ult?.let { enviar(it) }
-        main.postDelayed(reenvio, 5_000)
+        main.postDelayed(reenvio, 3_000)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pedirAgora() {
+        try { fused?.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)?.addOnSuccessListener { it?.let { l -> onLocationChanged(l) } } } catch (_: Exception) {}
     }
 
     override fun onLocationChanged(l: Location) {
+        ultFix = System.currentTimeMillis()
         // GPS bom ganha da rede; posição de rede só entra se a do GPS estiver velha ou pior
         val a = ult
+        if (a != null && l.time < a.time) return   // chegou fora de ordem: fica a mais nova
         if (a != null && l.provider == LocationManager.NETWORK_PROVIDER && a.provider == LocationManager.GPS_PROVIDER &&
             l.time - a.time < 30_000 && l.accuracy > a.accuracy) return
         ult = l
-        if (System.currentTimeMillis() - ultEnvio >= 4_000) enviar(l)   // v211 · tempo real: a cada 4 s em movimento
+        if (System.currentTimeMillis() - ultEnvio >= 3_000) enviar(l)   // v225 · tempo real: a cada 3 s em movimento
     }
     @Deprecated("Android antigo") override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
     override fun onProviderEnabled(provider: String) {}
@@ -130,7 +157,9 @@ class LocalizacaoService : Service(), LocationListener {
         if (enviando || t.isEmpty()) return
         enviando = true; ultEnvio = System.currentTimeMillis()
         val corpo = JSONObject().put("k", k).put("lat", l.latitude).put("lng", l.longitude).put("acc", l.accuracy.toDouble())
-            .put("nativo", 1).apply { if (l.hasSpeed()) put("spd", l.speed.toDouble()) }.toString()
+            .put("nativo", 1).put("v", BuildConfig.VERSION_NAME)
+            .put("idade", ((System.currentTimeMillis() - l.time) / 1000).coerceIn(0, 3600))   // v225 · há quanto tempo o GPS mediu
+            .apply { if (l.hasSpeed()) put("spd", l.speed.toDouble()) }.toString()
         val base = BuildConfig.SITE_URL.trimEnd('/')
         val alvo = "$base/coleta.php?t=$t&acao=gps"
         rede.execute {
@@ -184,6 +213,7 @@ class LocalizacaoService : Service(), LocationListener {
         ativo = false
         main.removeCallbacksAndMessages(null)
         try { lm?.removeUpdates(this) } catch (_: Exception) {}
+        try { fused?.removeLocationUpdates(cbFused) } catch (_: Exception) {}
         try { wake?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         rede.shutdown()
         super.onDestroy()
