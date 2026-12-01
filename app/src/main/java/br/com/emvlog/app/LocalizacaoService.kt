@@ -134,6 +134,9 @@ class LocalizacaoService : Service(), LocationListener {
         main.postDelayed(reenvio, 3_000)
     }
 
+    @Volatile private var forcar = false
+    @Volatile private var ultPedido = 0L
+
     @SuppressLint("MissingPermission")
     private fun pedirAgora() {
         try { fused?.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)?.addOnSuccessListener { it?.let { l -> onLocationChanged(l) } } } catch (_: Exception) {}
@@ -147,7 +150,7 @@ class LocalizacaoService : Service(), LocationListener {
         if (a != null && l.provider == LocationManager.NETWORK_PROVIDER && a.provider == LocationManager.GPS_PROVIDER &&
             l.time - a.time < 30_000 && l.accuracy > a.accuracy) return
         ult = l
-        if (System.currentTimeMillis() - ultEnvio >= 3_000) enviar(l)   // v225 · tempo real: a cada 3 s em movimento
+        if (forcar || System.currentTimeMillis() - ultEnvio >= 3_000) enviar(l)   // v225 · tempo real: a cada 3 s em movimento (v229: na hora quando a Torre pede)
     }
     @Deprecated("Android antigo") override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
     override fun onProviderEnabled(provider: String) {}
@@ -155,7 +158,7 @@ class LocalizacaoService : Service(), LocationListener {
 
     private fun enviar(l: Location) {
         if (enviando || t.isEmpty()) return
-        enviando = true; ultEnvio = System.currentTimeMillis()
+        enviando = true; ultEnvio = System.currentTimeMillis(); forcar = false
         val corpo = JSONObject().put("k", k).put("lat", l.latitude).put("lng", l.longitude).put("acc", l.accuracy.toDouble())
             .put("nativo", 1).put("v", BuildConfig.VERSION_NAME)
             .put("idade", ((System.currentTimeMillis() - l.time) / 1000).coerceIn(0, 3600))   // v225 · há quanto tempo o GPS mediu
@@ -176,6 +179,8 @@ class LocalizacaoService : Service(), LocationListener {
                 c.disconnect()
                 val j = try { JSONObject(txt) } catch (_: Exception) { null }
                 if (j != null && j.optBoolean("entregue")) fim = true
+                // v229 · a Torre tocou em "Atualizar localização": pega uma leitura nova do GPS e manda na hora
+                if (j != null && j.optBoolean("agora")) { val pd = j.optLong("pedido"); if (pd != ultPedido) { ultPedido = pd; main.post { forcar = true; pedirAgora() } } }
                 if (c.responseCode == 403) fim = true   // link trocado/inválido: não fica gastando bateria
             } catch (_: Exception) { /* sem internet: tenta de novo no próximo ciclo */ }
             enviando = false
