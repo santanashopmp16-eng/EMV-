@@ -193,7 +193,7 @@ class LocalizacaoService : Service(), LocationListener {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CANAL) == null)
                 nm.createNotificationChannel(NotificationChannel(CANAL, "Localização da entrega", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Mostra quando o app está enviando a sua localização para a EMV acompanhar a entrega."
+                    description = "Mostra quando o app manda a sua localização para a EMV acompanhar a entrega."
                 })
         }
     }
@@ -206,7 +206,7 @@ class LocalizacaoService : Service(), LocationListener {
         val parar = PendingIntent.getService(this, 2, Intent(this, LocalizacaoService::class.java).setAction(ACAO_PARAR), flags)
         return NotificationCompat.Builder(this, CANAL)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("EMV · enviando sua localização")
+            .setContentTitle("EMV · localização ativa")
             .setContentText("Até a entrega. Pode usar o WhatsApp, o Waze ou bloquear a tela.")
             .setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(abrir)

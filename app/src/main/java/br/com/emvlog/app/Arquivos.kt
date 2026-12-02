@@ -97,7 +97,7 @@ class Arquivos(private val act: ComponentActivity) {
                     else it.setDestinationInExternalFilesDir(act, Environment.DIRECTORY_DOWNLOADS, nome)
                 }
             (act.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-            Toast.makeText(act, "Baixando $nome…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(act, "Download de $nome…", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(act, "Não consegui baixar: ${e.message}", Toast.LENGTH_LONG).show()
         }
