@@ -45,6 +45,7 @@ import kotlin.math.min
  * MOTOR DE LEITURA NATIVO: CameraX + Google ML Kit, 100% no aparelho.
  *
  * - Câmera traseira principal, foco automático contínuo, toque para focar, pinça para zoom.
+ * - Foco vigiado pela nitidez do quadro: borrou → foca de novo na mira; nítido → não mexe (sem "caçar" foco).
  * - Análise quadro a quadro com KEEP_ONLY_LATEST: nunca acumula fila; quadro que chega com o leitor ocupado é descartado.
  * - Resolução de análise escolhida pela capacidade do aparelho (1920×1080 ou 1280×720) e reduzida sozinha se ficar lento.
  * - Autozoom do ML Kit (código pequeno/distante), limitado ao zoom físico da câmera.
@@ -81,6 +82,8 @@ class ScannerEngine(
     private val stats = Estatisticas()
     @Volatile private var ultLeitura = 0L
     @Volatile private var ultFoco = 0L
+    private val politicaFoco = PoliticaFoco()   // só mexe no foco quando a imagem está borrada (Nitidez.kt)
+    private var quadroN = 0L
     private var tom: ToneGenerator? = null
     private val desligar = Runnable { soltarCamera() }
 
@@ -95,11 +98,13 @@ class ScannerEngine(
         filtro.zerar()
         stats.iniciar(SystemClock.elapsedRealtime())
         ultLeitura = SystemClock.elapsedRealtime(); ultFoco = ultLeitura
+        politicaFoco.zerar()
         preview.visibility = View.VISIBLE
         val c = controller ?: criarCamera()
         recriarLeitor()
         c.setImageAnalysisAnalyzer(exec, analisador)
         ativo = true; pausado = false
+        main.postDelayed({ if (ativo) focar() }, 450)   // primeiro foco no centro da mira, logo que a câmera abre
         emitir(JSONObject().put("evento", "estado").put("estado", "pronta")
             .put("resolucao", if (altaRes && !resReduzida) "1920x1080" else "1280x720")
             .put("lanterna", c.cameraInfo?.hasFlashUnit() == true))
@@ -232,14 +237,16 @@ class ScannerEngine(
 
     /** Foco no ponto (pixels CSS da página); sem ponto = centro da mira. */
     fun focar(xCss: Double = -1.0, yCss: Double = -1.0, larguraCss: Double = 0.0) {
+        val toque = xCss >= 0 && larguraCss > 0
         val c = controller ?: return
         val w = if (vw > 0) vw else preview.width
         val (x, y) = if (xCss >= 0 && larguraCss > 0) {
             val k = (w / larguraCss).toFloat(); Pair(xCss.toFloat() * k, yCss.toFloat() * k)
         } else roi?.let { Pair(it.centerX(), it.centerY()) } ?: Pair(w / 2f, (if (vh > 0) vh else preview.height) / 2f)
         val p = preview.meteringPointFactory.createPoint(x, y)
-        val acao = FocusMeteringAction.Builder(p, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-            .setAutoCancelDuration(2, TimeUnit.SECONDS).build()
+        // automático: só o foco (medir a luz num ponto pequeno escurecia a imagem); toque: foco e luz, como no app de câmera
+        val acao = FocusMeteringAction.Builder(p, if (toque) FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE else FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(3, TimeUnit.SECONDS).build()
         c.cameraControl?.startFocusAndMetering(acao)
     }
 
@@ -265,6 +272,16 @@ class ScannerEngine(
         val ih = if (rot % 180 == 0) proxy.height else proxy.width
         val ts = proxy.imageInfo.timestamp
         val t0 = SystemClock.elapsedRealtime()
+        // nitidez a cada 2 quadros (barato): imagem borrada → pede foco; borrada por muito tempo → avisa a página
+        if (quadroN++ % 2L == 0L) {
+            try {
+                val pl = proxy.planes[0]
+                val n = Nitidez.medir(pl.buffer, pl.rowStride, pl.pixelStride, proxy.width, proxy.height)
+                val d = politicaFoco.quadro(n, t0)
+                if (d.focar) { ultFoco = t0; main.post { if (ativo) focar() } }
+                if (d.aviso != null) emitir(JSONObject().put("evento", "foco").put("nitido", !d.aviso).put("nitidez", n.toDouble()))
+            } catch (_: Exception) {}
+        }
         l.process(InputImage.fromMediaImage(media, rot))
             .addOnSuccessListener(exec) { lista -> tratar(lista, iw, ih, ts, t0) }
             .addOnFailureListener(exec) { stats.falhas++ }
@@ -296,11 +313,7 @@ class ScannerEngine(
             } else if (melhor == null) melhor = b
         }
         val b = melhor
-        if (b == null) {
-            // nada na mira há ~3,5 s: refaz o foco no centro da mira (o foco contínuo às vezes "trava" longe)
-            if (agora - ultLeitura > 3500 && agora - ultFoco > 3500) { ultFoco = agora; main.post { if (ativo) focar() } }
-            return
-        }
+        if (b == null) return   // o foco agora é cuidado pela nitidez do quadro (PoliticaFoco), não às cegas
         val fmt = NOME_FORMATO[b.format] ?: "desconhecido"
         var cod = b.rawValue ?: return
         if (fmt != "qr_code") cod = cod.replace(Regex("\\s"), "")
