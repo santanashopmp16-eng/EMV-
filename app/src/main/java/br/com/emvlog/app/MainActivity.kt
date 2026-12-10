@@ -127,6 +127,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 CookieManager.getInstance().flush()
+                // v203 · página travada na largura da tela (Coletas Omni escorregava para o lado)
+                if (url != null && interno(Uri.parse(url))) AjusteTela.aplicar(view)
                 // a entrada pela digital só fica nesta página quando o administrador desligou o acesso: esquece no celular
                 if (url != null && url.contains("/app_entrar.php")) Bio.esquecer(this@MainActivity)
                 // v198 · tela de login com a digital ativada neste celular: pede a digital e entra sozinho
