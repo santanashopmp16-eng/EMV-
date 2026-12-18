@@ -109,7 +109,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("emv_app", MODE_PRIVATE).edit().putString("ua", s.userAgentString).apply()   // o GPS em segundo plano usa o mesmo
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-        web.setBackgroundColor(Color.BLACK)
+        web.setBackgroundColor(Color.parseColor("#0B0B0C"))   // v394 · mesma cor do fundo do login: com o teclado abrindo não aparece faixa preta
 
         ponte = Ponte(web) { j -> mensagem(j) }.also { if (!it.instalar()) ponte = null }
 
@@ -122,6 +122,9 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 ponte?.esquecer()
+                // v394 · com a digital do EMV ativada, o preenchimento do Samsung Pass/Google não compete com ela na tela de login
+                if (android.os.Build.VERSION.SDK_INT >= 26) web.importantForAutofill =
+                    if (Bio.vinculado(this@MainActivity, "login")) android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS else android.view.View.IMPORTANT_FOR_AUTOFILL_AUTO
                 if (::scanner.isInitialized) { scanner.parar(); transparente(false) }
             }
 
@@ -180,25 +183,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var tentouLogin = false
+    /** Coloca login e senha (já abertos pela digital) no formulário da EMV e envia. */
+    private fun injetarLogin(j: JSONObject) {
+        val js = "(function(l,s){var f=document.querySelector('.auth-card form');if(!f)return;var a=f.querySelector('[name=login]'),b=f.querySelector('[name=senha]');" +
+            "if(!a||!b)return;a.value=l;b.value=s;f.setAttribute('data-bio','1');if(f.requestSubmit)f.requestSubmit();else{var t=f.querySelector('button[type=submit]');if(t)t.click();}})(" +
+            JSONObject.quote(j.optString("login")) + "," + JSONObject.quote(j.optString("senha")) + ");"
+        web.evaluateJavascript(js, null)
+    }
+
     private fun loginComBio(url: String) {
         if (tentouLogin || url.contains("saiu=1") || url.contains("admin") || !Bio.vinculado(this, "login")) return
         tentouLogin = true
+        web.post { Bio.abrirJson(this, "login") { j -> if (j != null) injetarLogin(j) } }
+    }
+
+    /** v394 · botão "Entrar com a digital" da tela de login: abre a digital na hora e diz à página o que aconteceu. */
+    private fun loginBioManual() {
+        val resp = { st: String -> ponte?.enviar(JSONObject().put("evento", "login_bio").put("estado", st)); Unit }
+        if (!Bio.suporta(this)) { resp("sem_biometria"); return }
+        if (!Bio.vinculado(this, "login")) { resp("sem_vinculo"); return }
         web.post { Bio.abrirJson(this, "login") { j ->
-            if (j == null) return@abrirJson
-            val js = "(function(l,s){var f=document.querySelector('.auth-card form');if(!f)return;var a=f.querySelector('[name=login]'),b=f.querySelector('[name=senha]');" +
-                "if(!a||!b)return;a.value=l;b.value=s;f.setAttribute('data-bio','1');if(f.requestSubmit)f.requestSubmit();else{var t=f.querySelector('button[type=submit]');if(t)t.click();}})(" +
-                JSONObject.quote(j.optString("login")) + "," + JSONObject.quote(j.optString("senha")) + ");"
-            web.evaluateJavascript(js, null)
+            if (j == null) { resp(if (Bio.vinculado(this, "login")) "cancelado" else "sem_vinculo"); return@abrirJson }
+            resp("ok"); injetarLogin(j)
         } }
     }
 
     /** Depois da senha certa (no app): oferece guardar login e senha trancados pela digital deste celular. */
-    private fun loginGuardar(login: String, senha: String) {
+    private fun loginGuardar(login: String, senha: String, forcar: Boolean = false) {
         val resp = { st: String -> ponte?.enviar(JSONObject().put("evento", "login").put("estado", st)); Unit }
         if (login.isBlank() || senha.isEmpty() || !Bio.suporta(this)) { resp("sem_biometria"); return }
         if (Bio.vinculado(this, "login") && Bio.pessoa(this, "login").equals(login, true)) { resp("ja"); return }
         val pr = getSharedPreferences("emv_app", MODE_PRIVATE)
-        if (System.currentTimeMillis() - pr.getLong("login_bio_nao", 0) < 7L * 86400000) { resp("nao"); return }
+        // v394 · "Agora não" vale 1 dia (era 7). Pedido feito pela pessoa no menu (forcar) pergunta sempre.
+        if (!forcar && System.currentTimeMillis() - pr.getLong("login_bio_nao", 0) < 86400000L) { resp("nao"); return }
+        // v397 · pedido pelo menu (a pessoa já confirmou a senha na tela): vai direto para a digital do Android, sem segunda pergunta
+        if (forcar) { Bio.guardarJson(this, "login", JSONObject().put("login", login).put("senha", senha), login, "", "Confirme para guardar o acesso de $login") { st -> resp(st) }; return }
         android.app.AlertDialog.Builder(this)
             .setTitle("Entrar com a digital?")
             .setMessage("Da próxima vez, é só usar a digital (ou o rosto) deste celular para entrar como $login, sem digitar a senha. A senha fica guardada só neste celular, trancada pela sua biometria.")
@@ -294,7 +313,8 @@ class MainActivity : AppCompatActivity() {
             "bio_guardar" -> Bio.guardar(this, j.optString("p"), j.optString("t"), j.optString("pessoa"), j.optString("local")) { st ->
                 ponte?.enviar(JSONObject().put("evento", "bio").put("estado", st))
             }
-            "login_guardar" -> loginGuardar(j.optString("login"), j.optString("senha"))
+            "login_guardar" -> loginGuardar(j.optString("login"), j.optString("senha"), j.optBoolean("forcar"))
+            "login_bio_abrir" -> loginBioManual()
             "login_esquecer" -> Bio.esquecer(this, "login")
             "bio_esquecer" -> { Bio.esquecer(this); ponte?.enviar(JSONObject().put("evento", "bio").put("estado", "esquecido")) }
             "gps_parar" -> { LocalizacaoService.parar(this); ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "parado")) }
