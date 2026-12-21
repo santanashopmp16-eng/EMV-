@@ -54,6 +54,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // v404 · voz: a caixa de fala do Android (Google) devolve o texto em português; a página interpreta o comando
+    private val vozLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val lista = if (r.resultCode == RESULT_OK) r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS) else null
+        val arr = org.json.JSONArray(); lista?.take(3)?.forEach { arr.put(it) }
+        ponte?.enviar(JSONObject().put("evento", "voz").put("estado", if (arr.length() > 0) "ok" else "cancelado").put("textos", arr))
+    }
+    private fun vozOuvir(dica: String) {
+        try {
+            val it = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, dica.ifBlank { "Fale o código e a quantidade" })
+            vozLauncher.launch(it)
+        } catch (e: Exception) {
+            ponte?.enviar(JSONObject().put("evento", "voz").put("estado", "indisponivel"))
+        }
+    }
+
     private val permCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         val acao = pendenteCamera; pendenteCamera = null
         pedidoWeb?.let { r -> if (ok) r.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else r.deny(); pedidoWeb = null }
@@ -315,6 +334,7 @@ class MainActivity : AppCompatActivity() {
             }
             "login_guardar" -> loginGuardar(j.optString("login"), j.optString("senha"), j.optBoolean("forcar"))
             "login_bio_abrir" -> loginBioManual()
+            "voz_ouvir" -> vozOuvir(j.optString("dica"))
             "login_esquecer" -> Bio.esquecer(this, "login")
             "bio_esquecer" -> { Bio.esquecer(this); ponte?.enviar(JSONObject().put("evento", "bio").put("estado", "esquecido")) }
             "gps_parar" -> { LocalizacaoService.parar(this); ponte?.enviar(JSONObject().put("evento", "gps").put("estado", "parado")) }
